@@ -86,7 +86,7 @@ app.post("/api/chat",rateLimit(20),async(req,res)=>{
   const prompt=String(req.body?.prompt||"").trim().slice(0,12000),mode=MODES[req.body?.mode]?req.body.mode:"quick",sessionId=String(req.body?.sessionId||crypto.randomUUID()).slice(0,100);
   const clientHistory=Array.isArray(req.body?.history)?req.body.history.slice(-12).map(m=>({role:m?.role==="assistant"?"assistant":"user",content:String(m?.content||"").slice(0,12000)})).filter(m=>m.content):[];
   if(!prompt)return res.status(400).json({error:"Prompt is required."});
-  const {key,url,model}=providerConfig();
+  const {key,url,responsesUrl,model}=providerConfig();
   if(!key)return res.status(503).json({error:"AI provider is not configured.",detail:"Add AI_API_KEY in Render Environment Variables."});
   const history=historyFor(sessionId);
   if(!history.length&&clientHistory.length)history.push(...clientHistory);
