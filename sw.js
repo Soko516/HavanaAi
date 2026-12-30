@@ -1,5 +1,5 @@
-const CACHE="havanaai-v7";
-const ASSETS=["/","/index.html","/styles.css","/app.js","/manifest.json"];
+const CACHE="havanaai-v8";
+const ASSETS=["/","/index.html","/styles.css","/app.js","/manifest.json","/icon.svg"];
 self.addEventListener("install",event=>{
   event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)).then(()=>self.skipWaiting()));
 });
