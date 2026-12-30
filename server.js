@@ -3,7 +3,30 @@ const path=require("path");
 const crypto=require("crypto");
 const app=express();
 const PORT=process.env.PORT||10000;
+app.set("trust proxy",1);
 app.use(express.json({limit:"15mb"}));
+app.use((req,res,next)=>{
+  res.setHeader("X-Content-Type-Options","nosniff");
+  res.setHeader("X-Frame-Options","SAMEORIGIN");
+  res.setHeader("Referrer-Policy","strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy","camera=(), geolocation=(), payment=()");
+  next();
+});
+function rateLimit(max=20,windowMs=60000){
+  const buckets=new Map();
+  return (req,res,next)=>{
+    const now=Date.now(),key=req.ip||req.socket.remoteAddress||"unknown";
+    let entry=buckets.get(key);
+    if(!entry||now-entry.start>=windowMs){entry={start:now,count:0};buckets.set(key,entry);}
+    entry.count++;
+    if(entry.count>max){
+      res.setHeader("Retry-After",String(Math.max(1,Math.ceil((windowMs-(now-entry.start))/1000))));
+      return res.status(429).json({error:"Too many requests.",detail:"Please wait a moment and try again."});
+    }
+    if(buckets.size>5000)for(const [k,v] of buckets)if(now-v.start>windowMs)buckets.delete(k);
+    next();
+  };
+}
 app.use(express.static(__dirname));
 
 const items=[
@@ -59,13 +82,15 @@ app.get("/api/discover",(req,res)=>{
   res.json({query:q,category:cat,total:out.length,results:out});
 });
 
-app.post("/api/chat",async(req,res)=>{
-  const prompt=String(req.body?.prompt||"").trim(),mode=MODES[req.body?.mode]?req.body.mode:"quick",sessionId=String(req.body?.sessionId||crypto.randomUUID());
+app.post("/api/chat",rateLimit(20),async(req,res)=>{
+  const prompt=String(req.body?.prompt||"").trim().slice(0,12000),mode=MODES[req.body?.mode]?req.body.mode:"quick",sessionId=String(req.body?.sessionId||crypto.randomUUID()).slice(0,100);
+  const clientHistory=Array.isArray(req.body?.history)?req.body.history.slice(-12).map(m=>({role:m?.role==="assistant"?"assistant":"user",content:String(m?.content||"").slice(0,12000)})).filter(m=>m.content):[];
   if(!prompt)return res.status(400).json({error:"Prompt is required."});
   const {key,url,model}=providerConfig();
   if(!key)return res.status(503).json({error:"AI provider is not configured.",detail:"Add AI_API_KEY in Render Environment Variables."});
   const history=historyFor(sessionId);
-  const system="You are HavanaAi, a high-efficiency general AI assistant with chat, photo/image upload, file analysis, web search, image generation, voice input/output, memory, research, learning and creation features. "+MODES[mode]+" Never claim that HavanaAi cannot accept images or files: the web app provides Photo and File upload controls. If the user says \"upload an image\", distinguish between (1) uploading a photo from their device, which they do with the Photo button, and (2) asking HavanaAi to create/find/show an image, which should use the Image/Web tools when available. Never invent facts, sources, browsing, tool use or completed actions. If information is uncertain, say so. Use clear structure, avoid repetition, and answer in the user's language when practical.";
+  if(!history.length&&clientHistory.length)history.push(...clientHistory);
+  const system="You are HavanaAi, a high-efficiency general AI assistant. "+MODES[mode]+" Reply in the same language as the user unless they ask otherwise; understand and respond naturally in Swahili and English. Explain complex topics clearly with useful examples. Never invent facts, sources, browsing, tool use or completed actions. If information is uncertain or current verification is needed, say so. Never claim to access a user's device, accounts or files unless the supplied input supports it. The web app provides Photo and File upload controls; use their contents when supplied. Use clear structure and avoid repetition.";
   try{
     console.log("[HavanaAi] AI request",{model,url});
     let answer="";
@@ -87,7 +112,7 @@ app.post("/api/chat",async(req,res)=>{
   }catch(e){console.error("[HavanaAi] AI provider error:",e.message);res.status(502).json({error:"AI service unavailable",detail:e.message});}
 });
 
-app.post("/api/search",async(req,res)=>{
+app.post("/api/search",rateLimit(10),async(req,res)=>{
   const prompt=String(req.body?.prompt||"").trim();if(!prompt)return res.status(400).json({error:"Search query is required."});
   const {key,responsesUrl,model}=providerConfig();if(!key)return res.status(503).json({error:"AI provider is not configured."});
   try{
@@ -97,7 +122,7 @@ app.post("/api/search",async(req,res)=>{
   }catch(e){console.error("[HavanaAi] web search error:",e.message);res.status(502).json({error:"Web search unavailable",detail:e.message});}
 });
 
-app.post("/api/analyze",async(req,res)=>{
+app.post("/api/analyze",rateLimit(8),async(req,res)=>{
   const prompt=String(req.body?.prompt||"Analyze this input and explain what matters.").trim();
   const imageData=String(req.body?.imageData||"").trim();
   const fileData=String(req.body?.fileData||"").trim();
@@ -151,7 +176,7 @@ app.post("/api/analyze",async(req,res)=>{
   }
 });
 
-app.post("/api/image",async(req,res)=>{
+app.post("/api/image",rateLimit(5),async(req,res)=>{
   const prompt=String(req.body?.prompt||"").trim();if(!prompt)return res.status(400).json({error:"Image prompt is required."});
   const {key,imageUrl,imageModel}=providerConfig();if(!key)return res.status(503).json({error:"AI provider is not configured."});
   try{
@@ -171,7 +196,7 @@ const businessPackages=[
   {id:"premium",name:"Premium",price:"Bei itaelezwa",items:["Content ya mwezi","Posters + videos + captions","Catalogue","Landing page/website"]}
 ];
 app.get("/api/business/catalogue",(req,res)=>res.json({ok:true,whatsapp:BUSINESS_WHATSAPP,packages:businessPackages}));
-app.post("/api/business/orders",(req,res)=>{
+app.post("/api/business/orders",rateLimit(5),(req,res)=>{
   const b=req.body||{};
   const name=String(b.name||"").trim(),phone=String(b.phone||"").trim(),pkg=String(b.package||"").trim(),details=String(b.details||"").trim();
   if(!name||!phone||!pkg)return res.status(400).json({error:"Name, phone and package are required."});
